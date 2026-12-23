@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { runDigest } from '../server/lib/digest.js';
+import { createMailer } from '../server/lib/mailer.js';
 import { addUser, startTestServer } from './helpers.js';
 
 async function setup(t, clock) {
@@ -15,12 +17,12 @@ async function setup(t, clock) {
 }
 
 test('9am digest includes both edges of Jan 1 IST and neither adjacent day', async (t) => {
-  const { lead, request } = await setup(t, () => new Date('2026-01-02T03:30:00Z'));
+  const { lead, db } = await setup(t);
   lead('2025-12-31T18:29:59.999Z');
   const first = lead('2025-12-31T18:30:00.000Z');
   const last = lead('2026-01-01T18:29:59.999Z');
   lead('2026-01-01T18:30:00.000Z');
-  const { body } = await request('/api/internal/digest', { method: 'POST' });
+  const body = await runDigest(db, createMailer(db), new Date('2026-01-02T03:30:00Z'));
   assert.equal(body.date, '2026-01-01');
   assert.deepEqual(body.leads.map(l => l.id), [first, last]);
 });
@@ -83,4 +85,20 @@ test('overlapping sends and a retry return one lead and send one thank-you', asy
   assert.equal(retry.body.id, a.body.id);
   assert.equal(db.prepare('SELECT count(*) n FROM leads').get().n, 1);
   assert.equal(db.prepare('SELECT count(*) n FROM outbox').get().n, 1);
+});
+
+test('the dashboard digest response does not disclose other teams’ contact details', async (t) => {
+  const { lead, request } = await setup(t, () => new Date('2026-01-02T03:30:00Z'));
+  lead(undefined, 'accounts');
+  const { body } = await request('/api/internal/digest', { method: 'POST', userId: 1 });
+  assert.deepEqual(body, { date: '2026-01-01', count: 1 });
+});
+
+test('different IDs and submissions without IDs remain independent', async (t) => {
+  const { request, db } = await setup(t);
+  for (const submission_id of ['a', 'b', undefined, undefined]) {
+    const res = await request('/api/leads', { method: 'POST', body: { ...enquiry, submission_id } });
+    assert.equal(res.status, 201);
+  }
+  assert.equal(db.prepare('SELECT count(*) n FROM outbox').get().n, 4);
 });
