@@ -1,4 +1,7 @@
 import { test } from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { runDigest } from '../server/lib/digest.js';
 import { createMailer } from '../server/lib/mailer.js';
@@ -101,4 +104,28 @@ test('different IDs and submissions without IDs remain independent', async (t) =
     assert.equal(res.status, 201);
   }
   assert.equal(db.prepare('SELECT count(*) n FROM outbox').get().n, 4);
+});
+
+test('two API instances share the daily count and deduplicate a concurrent retry', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'lead-desk-'));
+  const dbPath = join(dir, 'shared.db');
+  const clock = () => new Date('2026-01-01T18:30:00.000Z');
+  const instances = [];
+  t.after(async () => {
+    await Promise.all(instances.map(instance => instance.close()));
+    rmSync(dir, { recursive: true });
+  });
+
+  // Each app has its own SQLite connection, as on separate Lambda instances.
+  instances.push(await startTestServer({ dbPath, clock }));
+  instances.push(await startTestServer({ dbPath, clock }));
+  const responses = await Promise.all(instances.map(instance =>
+    instance.request('/api/leads', { method: 'POST', body: enquiry })
+  ));
+  assert.deepEqual(responses.map(r => r.status).sort(), [200, 201]);
+  assert.equal(responses[0].body.id, responses[1].body.id);
+  for (const { request } of instances) {
+    assert.deepEqual((await request('/api/stats')).body, { leadsToday: 1 });
+  }
+  assert.equal(instances[0].db.prepare('SELECT COUNT(*) n FROM outbox').get().n, 1);
 });

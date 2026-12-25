@@ -23,5 +23,7 @@ test('upgrade through 003 restores old notes and preserves edits and lead refere
   assert.deepEqual(db.prepare('SELECT content FROM notes ORDER BY id').all().map(n => n.content),
     ['Call Monday', 'Edited']);
   assert.equal(db.prepare('SELECT lead_id FROM notes WHERE id = 1').get().lead_id, 2);
+  const keys = db.prepare("SELECT submission_id FROM leads ORDER BY id").all();
+  assert.deepEqual(keys.map(row => row.submission_id), ['dup', null]);
   assert.deepEqual(migrate(db), []);
 });
